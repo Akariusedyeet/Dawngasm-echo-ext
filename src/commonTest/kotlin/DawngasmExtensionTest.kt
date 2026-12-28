@@ -90,9 +90,9 @@ class DawngasmExtensionTest {
 
     @Test
     fun parseWhypHandlesEscapedAndFlacUrls() {
-        val escaped = """{"url":"https:\/\/cdn.whyp.it\/12345678-1234-1234-1234-1234567890ab.mp3\u0026token=abc"}"""
+        val escaped = """{"url":"https:\/\/cdn.whyp.it\/12345678-1234-1234-1234-1234567890ab.mp3?expires=1\u0026token=abc"}"""
         assertEquals(
-            "https://cdn.whyp.it/12345678-1234-1234-1234-1234567890ab.mp3&token=abc",
+            "https://cdn.whyp.it/12345678-1234-1234-1234-1234567890ab.mp3?expires=1&token=abc",
             AudioExtractors.parseWhyp(escaped),
         )
 
