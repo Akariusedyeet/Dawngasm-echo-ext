@@ -90,7 +90,7 @@ val dawngasm = extension {
             title = "Verify Audiochan",
             summary = "Open audiochan.com to pass browser verification and save cookies.",
         ) {
-            val result = webView.run(
+            val result = this@extension.webView.run(
                 WebViewTask(
                     url = AudioExtractors.AUDIOCHAN_ORIGIN,
                     userAgent = AudioExtractors.BROWSER_USER_AGENT,
@@ -113,17 +113,17 @@ val dawngasm = extension {
                 .ifBlank { AudioExtractors.BROWSER_USER_AGENT }
 
             if (cookieHeader.isBlank()) {
-                messages.show("No audiochan cookies captured")
+                this@extension.messages.show("No audiochan cookies captured")
                 return@action
             }
             val saved = AudiochanClearance(cookie = cookieHeader, userAgent = ua)
-            storage.writeText(
+            this@extension.storage.writeText(
                 EchoStorage.StorageArea.Persistent,
                 AUDIOCHAN_CLEARANCE_PATH,
                 json.encodeToString(saved),
             )
             extractors.clearCache()
-            messages.show("Audiochan session saved")
+            this@extension.messages.show("Audiochan session saved")
         }
 
         action(
@@ -131,9 +131,9 @@ val dawngasm = extension {
             title = "Clear Audiochan Session",
             summary = "Remove saved audiochan verification cookies.",
         ) {
-            storage.delete(EchoStorage.StorageArea.Persistent, AUDIOCHAN_CLEARANCE_PATH)
+            this@extension.storage.delete(EchoStorage.StorageArea.Persistent, AUDIOCHAN_CLEARANCE_PATH)
             extractors.clearCache()
-            messages.show("Audiochan session cleared")
+            this@extension.messages.show("Audiochan session cleared")
         }
     }
 
