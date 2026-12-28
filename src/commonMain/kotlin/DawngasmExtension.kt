@@ -115,8 +115,8 @@ val dawngasm = extension {
     val preferQuickSearch by settings.switch(
         key = "prefer_quick_search",
         title = "Typo-Tolerant Search",
-        default = true,
-        summary = "Default to /quick (typo-tolerant + live tag facets) and fall back to /search if unavailable.",
+        default = false,
+        summary = "Use /quick (typo-tolerant) instead of exact SQLite /search by default.",
     )
 
     val json = Json { ignoreUnknownKeys = true }
