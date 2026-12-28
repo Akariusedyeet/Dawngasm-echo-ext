@@ -190,4 +190,22 @@ class DawngasmExtensionTest {
 
         assertEquals("F4M • r/gonewildaudio • 24.9k", formatSubtitle("gonewildaudio", 24_904L, listOf("soundgasm"), "F4M"))
     }
+
+    @Test
+    fun parseAuthorHitRateResponseAndMappingWork() {
+        val raw = """
+            {
+              "columns": ["name", "posts", "above_p90", "pct_above_p90", "above_p99", "pct_above_p99"],
+              "rows": [
+                ["Ivy_WildeVA", 223, 221, 99.1, 189, 84.8],
+                ["lilyp3tal", 25, 24, 96.0, 0, 0.0]
+              ]
+            }
+        """.trimIndent()
+        val parsed = parseAuthorHitRateResponse(Json.parseToJsonElement(raw).jsonObject)
+        assertEquals(2, parsed.size)
+        assertEquals("Ivy_WildeVA", parsed[0].name)
+        assertEquals("99.1% p90 • 84.8% p99 • 223 posts", authorHitRateToArtist(parsed[0]).subtitle)
+        assertEquals("96% p90 • 25 posts", authorHitRateToArtist(parsed[1]).subtitle)
+    }
 }

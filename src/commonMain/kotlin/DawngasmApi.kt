@@ -189,6 +189,26 @@ internal class DawngasmApi(
         return json.decodeFromString<DawngasmAuthorsResponse>(body).authors
     }
 
+    suspend fun authorHitRates(limit: Int = 50, minPosts: Int = 20): List<DawngasmAuthorHitRate> {
+        val params = mapOf(
+            "by" to "author",
+            "min" to minPosts.coerceAtLeast(1).toString(),
+            "limit" to limit.coerceIn(1, 500).toString(),
+        )
+        val response = http.get(buildUrl("/analytics/hit-rate", params)) {
+            header("User-Agent", API_USER_AGENT)
+            header("Accept", "application/json")
+        }
+        if (response.status.value == 503 || response.status.value == 404) {
+            return emptyList()
+        }
+        val body = response.bodyAsText()
+        if (response.status.value !in 200..299) {
+            throw apiError(response.status.value, body)
+        }
+        return parseAuthorHitRateResponse(json.parseToJsonElement(body).jsonObject)
+    }
+
     suspend fun subreddits(prefix: String? = null, limit: Int = 50): List<DawngasmSubredditEntry> {
         val params = buildMap {
             if (!prefix.isNullOrBlank()) put("prefix", prefix.trim())

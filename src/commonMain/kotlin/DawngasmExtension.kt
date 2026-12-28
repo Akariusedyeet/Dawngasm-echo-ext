@@ -866,9 +866,36 @@ val dawngasm = extension {
                 when (tab?.id) {
                     "artists" -> {
                         val prefix = parsed.author ?: parsed.text ?: trimmed
-                        val authors = api.authors(prefix = prefix.ifEmpty { null }, limit = 40)
-                        authors.map { StandardFeedItem.Media(authorToArtist(it.author, it.count)) }
-                            .toFeedPage()
+                        val hitRates = runCatching {
+                            api.authorHitRates(limit = 500, minPosts = 20)
+                        }.getOrDefault(emptyList())
+                        val hitRateByAuthor = hitRates.associateBy { it.name.lowercase() }
+
+                        if (prefix.isEmpty()) {
+                            if (hitRates.isNotEmpty()) {
+                                hitRates.take(50)
+                                    .map { StandardFeedItem.Media(authorHitRateToArtist(it)) }
+                                    .toFeedPage()
+                            } else {
+                                api.authors(prefix = null, limit = 40)
+                                    .map { StandardFeedItem.Media(authorToArtist(it.author, it.count)) }
+                                    .toFeedPage()
+                            }
+                        } else {
+                            val apiMatches = api.authors(prefix = prefix, limit = 40)
+                            val matchedItems = apiMatches.sortedWith(
+                                compareByDescending<DawngasmAuthorEntry> {
+                                    hitRateByAuthor[it.author.lowercase()]?.pctAboveP90 ?: -1.0
+                                }.thenByDescending {
+                                    hitRateByAuthor[it.author.lowercase()]?.pctAboveP99 ?: -1.0
+                                }.thenByDescending { it.count },
+                            ).map { entry ->
+                                val hr = hitRateByAuthor[entry.author.lowercase()]
+                                val artist = if (hr != null) authorHitRateToArtist(hr) else authorToArtist(entry.author, entry.count)
+                                StandardFeedItem.Media(artist)
+                            }
+                            matchedItems.toFeedPage()
+                        }
                     }
 
                     "tags" -> {
@@ -914,14 +941,28 @@ val dawngasm = extension {
                                 val authorPrefix = parsed.author ?: parsed.text
                                 if (!authorPrefix.isNullOrBlank()) {
                                     val matchingAuthors = runCatching {
-                                        api.authors(prefix = authorPrefix, limit = 5)
+                                        api.authors(prefix = authorPrefix, limit = 10)
                                     }.getOrDefault(emptyList())
                                     if (matchingAuthors.isNotEmpty()) {
+                                        val hitRates = runCatching {
+                                            api.authorHitRates(limit = 500, minPosts = 20)
+                                        }.getOrDefault(emptyList())
+                                        val hitRateByAuthor = hitRates.associateBy { it.name.lowercase() }
+                                        val topMatches = matchingAuthors.sortedWith(
+                                            compareByDescending<DawngasmAuthorEntry> {
+                                                hitRateByAuthor[it.author.lowercase()]?.pctAboveP90 ?: -1.0
+                                            }.thenByDescending {
+                                                hitRateByAuthor[it.author.lowercase()]?.pctAboveP99 ?: -1.0
+                                            }.thenByDescending { it.count },
+                                        ).take(5).map { entry ->
+                                            val hr = hitRateByAuthor[entry.author.lowercase()]
+                                            if (hr != null) authorHitRateToArtist(hr) else authorToArtist(entry.author, entry.count)
+                                        }
                                         add(
                                             StandardFeedItem.Section(
                                                 id = "search-authors",
                                                 title = "Authors",
-                                                items = matchingAuthors.map { authorToArtist(it.author, it.count) },
+                                                items = topMatches,
                                             ),
                                         )
                                     }

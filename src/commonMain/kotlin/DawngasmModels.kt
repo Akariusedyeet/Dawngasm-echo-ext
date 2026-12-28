@@ -119,6 +119,62 @@ internal data class DawngasmAuthorsResponse(
 )
 
 @Serializable
+internal data class DawngasmAuthorHitRate(
+    val name: String,
+    val posts: Long = 0L,
+    val aboveP90: Long = 0L,
+    val pctAboveP90: Double = 0.0,
+    val aboveP99: Long = 0L,
+    val pctAboveP99: Double = 0.0,
+)
+
+internal fun parseAuthorHitRateResponse(root: JsonObject): List<DawngasmAuthorHitRate> {
+    val columns = root["columns"]?.jsonArray?.mapNotNull { it.jsonPrimitiveOrNull()?.contentOrNull }.orEmpty()
+    val rawRows = root["rows"]?.jsonArray.orEmpty()
+    val colIndex = columns.withIndex().associate { (index, name) -> name to index }
+
+    val nameIdx = colIndex["name"] ?: return emptyList()
+    val postsIdx = colIndex["posts"]
+    val aboveP90Idx = colIndex["above_p90"]
+    val pctP90Idx = colIndex["pct_above_p90"]
+    val aboveP99Idx = colIndex["above_p99"]
+    val pctP99Idx = colIndex["pct_above_p99"]
+
+    return rawRows.mapNotNull { element ->
+        val row = element as? JsonArray ?: return@mapNotNull null
+        val name = row.stringAt(nameIdx)?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        DawngasmAuthorHitRate(
+            name = name,
+            posts = postsIdx?.let { row.longAt(it) } ?: 0L,
+            aboveP90 = aboveP90Idx?.let { row.longAt(it) } ?: 0L,
+            pctAboveP90 = pctP90Idx?.let { row.doubleAt(it) } ?: 0.0,
+            aboveP99 = aboveP99Idx?.let { row.longAt(it) } ?: 0L,
+            pctAboveP99 = pctP99Idx?.let { row.doubleAt(it) } ?: 0.0,
+        )
+    }
+}
+
+private fun JsonArray.doubleAt(index: Int): Double? =
+    getOrNull(index)?.jsonPrimitiveOrNull()?.contentOrNull?.toDoubleOrNull()
+
+private fun formatPct(value: Double): String {
+    val tenths = ((value * 10.0) + 0.5).toLong()
+    val whole = tenths / 10L
+    val frac = tenths % 10L
+    return if (frac == 0L) "$whole%" else "$whole.$frac%"
+}
+
+internal fun authorHitRateToArtist(entry: DawngasmAuthorHitRate): Artist =
+    artist(id = entry.name, name = entry.name) {
+        subtitle = buildList {
+            add("${formatPct(entry.pctAboveP90)} p90")
+            if (entry.aboveP99 > 0L) add("${formatPct(entry.pctAboveP99)} p99")
+            if (entry.posts > 0L) add("${formatCount(entry.posts)} posts")
+        }.joinToString(" • ")
+        actions(ItemAction.Share)
+    }
+
+@Serializable
 internal data class DawngasmSubredditEntry(
     val subreddit: String,
     val count: Long = 0L,
