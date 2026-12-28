@@ -166,11 +166,6 @@ private fun formatPct(value: Double): String {
 
 internal fun authorHitRateToArtist(entry: DawngasmAuthorHitRate): Artist =
     artist(id = entry.name, name = entry.name) {
-        subtitle = buildList {
-            add("${formatPct(entry.pctAboveP90)} p90")
-            if (entry.aboveP99 > 0L) add("${formatPct(entry.pctAboveP99)} p99")
-            if (entry.posts > 0L) add("${formatCount(entry.posts)} posts")
-        }.joinToString(" • ")
         actions(ItemAction.Share)
     }
 
@@ -422,14 +417,8 @@ internal fun formatSubtitle(
 
 internal fun authorToArtist(author: String, count: Long? = null): Artist =
     artist(id = author, name = author) {
-        subtitle = buildString {
-            append("u/")
-            append(author)
-            if (count != null && count > 0) {
-                append(" • ")
-                append(formatCount(count))
-                append(" posts")
-            }
+        if (count != null && count > 0) {
+            extra("post_count", count.toString())
         }
         actions(ItemAction.Share)
     }
@@ -447,7 +436,6 @@ internal fun DawngasmPostSummary.toTrack(
         if (author.isNotBlank()) {
             artists = listOf(authorToArtist(author))
         }
-        subtitle = formatSubtitle(subreddit, score, supported.map { it.host }, split.audience)
         releaseDate = parsePartialDate(created)
         extra("subreddit", subreddit)
         extra("score", score.toString())
@@ -469,7 +457,6 @@ internal fun DawngasmSimilarPost.toTrack(cleanTitles: Boolean = true): Track {
         if (author.isNotBlank()) {
             artists = listOf(authorToArtist(author))
         }
-        subtitle = formatSubtitle(subreddit, score, emptyList(), split.audience)
         releaseDate = parsePartialDate(created)
         extra("subreddit", subreddit)
         extra("score", score.toString())
@@ -484,9 +471,6 @@ internal fun DawngasmSuggestion.toTrack(cleanTitles: Boolean = true): Track {
     return track(id = id, title = shownTitle) {
         type = Track.Type.Podcast
         isExplicit = true
-        subtitle = listOfNotNull(split.audience, subreddit.takeIf { it.isNotBlank() }?.let { "r/$it" })
-            .joinToString(" • ")
-            .ifBlank { null }
         if (subreddit.isNotBlank()) extra("subreddit", subreddit)
         extra("raw_title", title)
         actions(ItemAction.Radio, ItemAction.Share)
@@ -545,7 +529,6 @@ internal fun DawngasmPostDetail.toTrack(
         if (author.isNotBlank()) {
             artists = listOf(authorToArtist(author))
         }
-        subtitle = formatSubtitle(subreddit, score, supported.map { it.host }, split.audience)
         description = descParts.joinToString("\n\n").ifBlank { null }
         genres = allTags.take(20)
         releaseDate = parsePartialDate(created)

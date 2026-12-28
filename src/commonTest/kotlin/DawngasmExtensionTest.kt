@@ -205,7 +205,7 @@ class DawngasmExtensionTest {
         val parsed = parseAuthorHitRateResponse(Json.parseToJsonElement(raw).jsonObject)
         assertEquals(2, parsed.size)
         assertEquals("Ivy_WildeVA", parsed[0].name)
-        assertEquals("99.1% p90 • 84.8% p99 • 223 posts", authorHitRateToArtist(parsed[0]).subtitle)
-        assertEquals("96% p90 • 25 posts", authorHitRateToArtist(parsed[1]).subtitle)
+        assertNull(authorHitRateToArtist(parsed[0]).subtitle)
+        assertNull(authorHitRateToArtist(parsed[1]).subtitle)
     }
 }

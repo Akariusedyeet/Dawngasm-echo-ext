@@ -165,7 +165,6 @@ val dawngasm = extension {
         StandardFeedItem.Category(
             id = "$idPrefix:${tag.tag}",
             title = tag.tag,
-            subtitle = "${formatCount(tag.count)} posts",
             backgroundColor = tagCategoryColor(tag.tag),
             feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
         )
@@ -174,7 +173,6 @@ val dawngasm = extension {
         StandardFeedItem.Category(
             id = "$idPrefix:${sub.subreddit}",
             title = "r/${sub.subreddit}",
-            subtitle = "${formatCount(sub.count)} posts",
             backgroundColor = subredditCategoryColor(sub.subreddit),
             feed = FeedRef(id = "subreddit:${sub.subreddit}", title = "r/${sub.subreddit}"),
         )
