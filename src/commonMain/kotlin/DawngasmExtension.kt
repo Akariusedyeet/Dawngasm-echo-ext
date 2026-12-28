@@ -373,14 +373,25 @@ val dawngasm = extension {
 
                     "tags" -> {
                         val tags = api.tags(prefix = trimmed.ifEmpty { null }, limit = 40)
-                        tags.map { tag ->
-                            StandardFeedItem.Category(
-                                id = "search-tag:${tag.tag}",
-                                title = tag.tag,
-                                subtitle = "${tag.count} posts",
-                                feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
-                            )
-                        }.toFeedPage()
+                        if (tags.isEmpty()) {
+                            emptyList<StandardFeedItem>().toFeedPage()
+                        } else {
+                            listOf(
+                                StandardFeedItem.Categories(
+                                    id = "search-tags-grid",
+                                    title = "Tags",
+                                    layout = StandardFeedItem.Layout.Grid,
+                                    categories = tags.map { tag ->
+                                        StandardFeedItem.Category(
+                                            id = "search-tag:${tag.tag}",
+                                            title = tag.tag,
+                                            subtitle = "${tag.count} posts",
+                                            feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
+                                        )
+                                    },
+                                ),
+                            ).toFeedPage()
+                        }
                     }
 
                     "tracks" -> {
@@ -444,6 +455,7 @@ val dawngasm = extension {
                                         StandardFeedItem.Categories(
                                             id = "search-tags",
                                             title = "Tags",
+                                            layout = StandardFeedItem.Layout.Grid,
                                             categories = matchingTags.map { tag ->
                                                 StandardFeedItem.Category(
                                                     id = "search-all-tag:${tag.tag}",
