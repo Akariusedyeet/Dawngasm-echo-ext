@@ -140,7 +140,7 @@ val dawngasm = extension {
 
     suspend fun getTopTags(): List<DawngasmTagEntry> {
         if (cachedTopTags.isEmpty()) {
-            cachedTopTags = runCatching { api.tags(limit = 20) }.getOrDefault(emptyList())
+            cachedTopTags = runCatching { api.tags(limit = 30) }.getOrDefault(emptyList())
         }
         return cachedTopTags
     }
@@ -155,7 +155,6 @@ val dawngasm = extension {
     fun buildButtons(
         targetRef: FeedRef,
         query: EffectiveSearchQuery,
-        tagFacets: Map<String, Int>,
         topTags: List<DawngasmTagEntry>,
         topSubreddits: List<DawngasmSubredditEntry>,
         placeholder: String = "Text, [tag], -[exclude], r/sub, u/author",
@@ -183,6 +182,7 @@ val dawngasm = extension {
             )
         }
 
+        val topTagCounts = topTags.associate { it.tag to it.count.toInt() }
         val tagOptionsMap = linkedMapOf<String, FeedFilterOption>()
         // Selected / excluded tags always appear first so they can be toggled off easily.
         query.tags.forEach { tag ->
@@ -190,7 +190,7 @@ val dawngasm = extension {
                 id = tag,
                 title = tag,
                 selected = true,
-                count = tagFacets[tag],
+                count = topTagCounts[tag],
             )
         }
         query.excludeTags.forEach { tag ->
@@ -198,24 +198,12 @@ val dawngasm = extension {
                 id = tag,
                 title = tag,
                 excluded = true,
-                count = tagFacets[tag],
+                count = topTagCounts[tag],
             )
         }
-        // Prefer live facet counts from /quick when available, otherwise fallback to popular tags.
-        if (tagFacets.isNotEmpty()) {
-            tagFacets.entries
-                .sortedByDescending { it.value }
-                .take(24)
-                .forEach { (tag, count) ->
-                    tagOptionsMap.getOrPut(tag) {
-                        FeedFilterOption(id = tag, title = tag, count = count)
-                    }
-                }
-        } else {
-            topTags.take(20).forEach { entry ->
-                tagOptionsMap.getOrPut(entry.tag) {
-                    FeedFilterOption(id = entry.tag, title = entry.tag, count = entry.count.toInt())
-                }
+        topTags.take(30).forEach { entry ->
+            tagOptionsMap.getOrPut(entry.tag) {
+                FeedFilterOption(id = entry.tag, title = entry.tag, count = entry.count.toInt())
             }
         }
 
@@ -254,7 +242,7 @@ val dawngasm = extension {
             add(
                 FeedFilterGroup.Multi(
                     id = "tags",
-                    title = "Tags (tap include · long-press exclude)",
+                    title = "Tags",
                     options = tagOptionsMap.values.toList(),
                     supportsExclude = true,
                     inline = true,
@@ -424,7 +412,7 @@ val dawngasm = extension {
                 sort = effective.sort,
                 window = effective.window,
                 showDeleted = effective.showDeleted,
-                facets = true,
+                facets = false,
                 limit = limit,
                 page = pageNum,
             )
@@ -454,13 +442,12 @@ val dawngasm = extension {
             response.nextCursor
         }
 
-        val topTags = if (response.tagFacets.isEmpty()) getTopTags() else emptyList()
+        val topTags = getTopTags()
         val topSubs = getTopSubreddits()
 
         val buttons = buildButtons(
             targetRef = baseRef.copy(query = null),
             query = effective,
-            tagFacets = response.tagFacets,
             topTags = topTags,
             topSubreddits = topSubs,
             placeholder = placeholder,
