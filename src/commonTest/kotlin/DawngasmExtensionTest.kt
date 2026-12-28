@@ -128,15 +128,46 @@ class DawngasmExtensionTest {
               "hasMore": true,
               "nextCursor": "cur1",
               "page": 1,
-              "engine": "sqlite"
+              "engine": "meili",
+              "facets": { "tags": { "f4m": 120, "asmr": 45 } }
             }
         """.trimIndent()
         val parsed = parseSearchResponse(Json.parseToJsonElement(raw).jsonObject)
         assertEquals(1, parsed.rows.size)
         assertTrue(parsed.hasMore)
         assertEquals("cur1", parsed.nextCursor)
+        assertEquals("meili", parsed.engine)
         assertEquals("soundgasm", parsed.rows.first().audio.first().host)
+        assertEquals(mapOf("f4m" to 120, "asmr" to 45), parsed.tagFacets)
         assertEquals(PartialDate(2021, 5, 4), parsePartialDate("2021-05-04 17:49:38"))
         assertEquals("n4um6h", extractRedditPostId("https://www.reddit.com/r/gonewildaudio/comments/n4um6h/title/"))
+    }
+
+    @Test
+    fun parseSearchQuerySupportsMixedDirectivesAndText() {
+        val parsed = parseSearchQuery(
+            """[F4M] -[m4f] tag:"script fill" -tag:cnc #ramblefap coffee morning r/gonewildaudio u/Ivy_WildeVA host:soundgasm -host:audiochan sort:new window:6m kind:title deleted:1""",
+        )
+        assertEquals("coffee morning", parsed.text)
+        assertEquals(listOf("f4m", "script fill", "ramblefap"), parsed.tags)
+        assertEquals(listOf("m4f", "cnc"), parsed.excludeTags)
+        assertEquals(setOf("soundgasm"), parsed.hosts)
+        assertEquals(setOf("audiochan"), parsed.excludeHosts)
+        assertEquals("gonewildaudio", parsed.subreddit)
+        assertEquals("Ivy_WildeVA", parsed.author)
+        assertEquals("new", parsed.sort)
+        assertEquals("6m", parsed.window)
+        assertEquals("title", parsed.kind)
+        assertEquals("1", parsed.showDeleted)
+    }
+
+    @Test
+    fun parseSearchQueryKeepsPlainTextAndIgnoresUnknownDirectives() {
+        val parsed = parseSearchQuery("soft comforting rain sort:invalid host:unknown")
+        assertEquals("soft comforting rain sort:invalid host:unknown", parsed.text)
+        assertTrue(parsed.tags.isEmpty())
+        assertTrue(parsed.excludeTags.isEmpty())
+        assertNull(parsed.sort)
+        assertTrue(parsed.hosts.isEmpty())
     }
 }

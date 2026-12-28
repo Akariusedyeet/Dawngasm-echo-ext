@@ -193,6 +193,16 @@ internal fun parseSearchResponse(root: JsonObject): DawngasmSearchResponse {
     val nextCursor = root["nextCursor"]?.jsonPrimitiveOrNull()?.contentOrNull?.takeIf { it.isNotBlank() }
     val page = root["page"]?.jsonPrimitiveOrNull()?.intOrNull ?: 1
     val engine = root["engine"]?.jsonPrimitiveOrNull()?.contentOrNull ?: "sqlite"
+    val tagFacets = (root["facets"] as? JsonObject)
+        ?.get("tags")
+        ?.let { it as? JsonObject }
+        ?.entries
+        ?.mapNotNull { (tag, countEl) ->
+            val count = countEl.jsonPrimitiveOrNull()?.intOrNull ?: return@mapNotNull null
+            tag to count
+        }
+        ?.toMap()
+        .orEmpty()
 
     return DawngasmSearchResponse(
         rows = rows,
@@ -200,6 +210,7 @@ internal fun parseSearchResponse(root: JsonObject): DawngasmSearchResponse {
         nextCursor = nextCursor,
         page = page,
         engine = engine,
+        tagFacets = tagFacets,
     )
 }
 
@@ -375,3 +386,185 @@ private val REDDIT_COMMENT_ID_REGEX = Regex(
 
 internal fun extractRedditPostId(url: String): String? =
     REDDIT_COMMENT_ID_REGEX.find(url)?.groupValues?.getOrNull(1)?.lowercase()
+
+internal data class ParsedSearchQuery(
+    val text: String? = null,
+    val tags: List<String> = emptyList(),
+    val excludeTags: List<String> = emptyList(),
+    val hosts: Set<String> = emptySet(),
+    val excludeHosts: Set<String> = emptySet(),
+    val author: String? = null,
+    val subreddit: String? = null,
+    val sort: String? = null,
+    val window: String? = null,
+    val kind: String? = null,
+    val showDeleted: String? = null,
+)
+
+private val BRACKET_TAG_REGEX = Regex("""(-?)\[([^\[\]]+)\]""")
+private val QUOTED_DIRECTIVE_REGEX = Regex("""(-?)(tag|tags|t):"([^"]+)"""", RegexOption.IGNORE_CASE)
+private val WINDOW_VALUE_REGEX = Regex("""^(?:all|month|6m|year|\d+d)$""", RegexOption.IGNORE_CASE)
+
+/**
+ * Parses power-user search directives mixed with plain text:
+ * - `[f4m]` / `#f4m` / `tag:f4m` / `tag:"script fill"` -> include tag
+ * - `-[m4f]` / `-#m4f` / `-tag:m4f` -> exclude tag
+ * - `r/gonewildaudio` / `sub:gonewildaudio` / `subreddit:gonewildaudio` -> subreddit
+ * - `u/author` / `author:author` -> author
+ * - `host:soundgasm` / `-host:audiochan` -> include/exclude audio host
+ * - `sort:top|new|relevance` -> sort order
+ * - `window:all|month|6m|year|Nd` -> time window
+ * - `kind:title|flair` -> tag kind filter
+ * - `deleted:0|1|only` -> deleted post visibility
+ */
+internal fun parseSearchQuery(raw: String): ParsedSearchQuery {
+    val tags = mutableListOf<String>()
+    val excludeTags = mutableListOf<String>()
+    val hosts = mutableSetOf<String>()
+    val excludeHosts = mutableSetOf<String>()
+    var author: String? = null
+    var subreddit: String? = null
+    var sort: String? = null
+    var window: String? = null
+    var kind: String? = null
+    var showDeleted: String? = null
+
+    fun normalizeTag(value: String): String =
+        value.trim().lowercase().replace(Regex("""\s+"""), " ")
+
+    var remaining = raw
+
+    // 1. Extract bracket tags like [f4m] or -[script fill]
+    remaining = BRACKET_TAG_REGEX.replace(remaining) { match ->
+        val negated = match.groupValues[1] == "-"
+        val tag = normalizeTag(match.groupValues[2])
+        if (tag.isNotEmpty()) {
+            if (negated) excludeTags += tag else tags += tag
+        }
+        " "
+    }
+
+    // 2. Extract quoted tag directives like tag:"script fill" or -tag:"script offer"
+    remaining = QUOTED_DIRECTIVE_REGEX.replace(remaining) { match ->
+        val negated = match.groupValues[1] == "-"
+        val tag = normalizeTag(match.groupValues[3])
+        if (tag.isNotEmpty()) {
+            if (negated) excludeTags += tag else tags += tag
+        }
+        " "
+    }
+
+    // 3. Parse remaining whitespace-separated tokens
+    val textTokens = mutableListOf<String>()
+    for (token in remaining.trim().split(Regex("""\s+"""))) {
+        if (token.isEmpty()) continue
+        val negated = token.startsWith("-") && token.length > 1
+        val body = if (negated) token.substring(1) else token
+        val lower = body.lowercase()
+
+        when {
+            lower.startsWith("tag:") || lower.startsWith("tags:") || lower.startsWith("t:") -> {
+                val value = normalizeTag(body.substringAfter(':'))
+                if (value.isNotEmpty()) {
+                    value.split(',').map(::normalizeTag).filter { it.isNotEmpty() }.forEach {
+                        if (negated) excludeTags += it else tags += it
+                    }
+                } else {
+                    textTokens += token
+                }
+            }
+
+            body.startsWith("#") && body.length > 1 -> {
+                val value = normalizeTag(body.substring(1).replace('_', ' '))
+                if (value.isNotEmpty()) {
+                    if (negated) excludeTags += value else tags += value
+                }
+            }
+
+            lower.startsWith("r/") && body.length > 2 -> {
+                subreddit = body.substring(2).trim().ifEmpty { subreddit }
+            }
+
+            lower.startsWith("sub:") || lower.startsWith("subreddit:") -> {
+                val value = body.substringAfter(':').trim()
+                if (value.isNotEmpty()) subreddit = value
+            }
+
+            lower.startsWith("u/") && body.length > 2 -> {
+                author = body.substring(2).trim().ifEmpty { author }
+            }
+
+            lower.startsWith("author:") -> {
+                val value = body.substringAfter(':').removePrefix("u/").removePrefix("U/").trim()
+                if (value.isNotEmpty()) author = value
+            }
+
+            lower.startsWith("host:") || lower.startsWith("hosts:") -> {
+                val values = body.substringAfter(':')
+                    .lowercase()
+                    .split(',')
+                    .map { it.trim() }
+                    .filter { it in HOST_DISPLAY_NAMES }
+                if (values.isNotEmpty()) {
+                    if (negated) excludeHosts += values else hosts += values
+                } else {
+                    textTokens += token
+                }
+            }
+
+            lower.startsWith("sort:") -> {
+                val value = body.substringAfter(':').lowercase().trim()
+                if (value in setOf("top", "new", "relevance")) {
+                    sort = value
+                } else {
+                    textTokens += token
+                }
+            }
+
+            lower.startsWith("window:") || lower.startsWith("time:") -> {
+                val value = body.substringAfter(':').lowercase().trim()
+                if (WINDOW_VALUE_REGEX.matches(value)) {
+                    window = value
+                } else {
+                    textTokens += token
+                }
+            }
+
+            lower.startsWith("kind:") -> {
+                val value = body.substringAfter(':').lowercase().trim()
+                if (value in setOf("title", "flair")) {
+                    kind = value
+                } else {
+                    textTokens += token
+                }
+            }
+
+            lower.startsWith("deleted:") -> {
+                val value = body.substringAfter(':').lowercase().trim()
+                if (value in setOf("0", "1", "only")) {
+                    showDeleted = value
+                } else {
+                    textTokens += token
+                }
+            }
+
+            else -> textTokens += token
+        }
+    }
+
+    val text = textTokens.joinToString(" ").trim().ifEmpty { null }
+    return ParsedSearchQuery(
+        text = text,
+        tags = tags.distinct(),
+        excludeTags = excludeTags.distinct(),
+        hosts = hosts,
+        excludeHosts = excludeHosts,
+        author = author,
+        subreddit = subreddit,
+        sort = sort,
+        window = window,
+        kind = kind,
+        showDeleted = showDeleted,
+    )
+}
+

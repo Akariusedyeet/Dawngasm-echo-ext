@@ -7,8 +7,15 @@ import dev.brahmkshatriya.echo.models.Artist
 import dev.brahmkshatriya.echo.models.ChoiceOption
 import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
+import dev.brahmkshatriya.echo.models.FeedButtons
+import dev.brahmkshatriya.echo.models.FeedFilter
+import dev.brahmkshatriya.echo.models.FeedFilterGroup
+import dev.brahmkshatriya.echo.models.FeedFilterOption
+import dev.brahmkshatriya.echo.models.FeedQuery
 import dev.brahmkshatriya.echo.models.FeedRef
-import dev.brahmkshatriya.echo.models.ItemAction
+import dev.brahmkshatriya.echo.models.FeedSearch
+import dev.brahmkshatriya.echo.models.FeedSort
+import dev.brahmkshatriya.echo.models.FeedSortOption
 import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.Track
@@ -24,6 +31,53 @@ import kotlinx.serialization.json.Json
 
 private const val AUDIOCHAN_CLEARANCE_PATH = "audiochan_clearance.json"
 
+private val SORT_OPTIONS = listOf(
+    FeedSortOption("relevance", "Relevance"),
+    FeedSortOption("top", "Top"),
+    FeedSortOption("new", "Newest"),
+)
+
+private val WINDOW_OPTIONS = listOf(
+    "all" to "All Time",
+    "7d" to "Past Week",
+    "month" to "Past Month",
+    "6m" to "Past 6 Months",
+    "year" to "Past Year",
+)
+
+private val KIND_OPTIONS = listOf(
+    "any" to "Title & Flair",
+    "title" to "Title Only",
+    "flair" to "Flair Only",
+)
+
+private val ENGINE_OPTIONS = listOf(
+    "quick" to "Quick (Typo-tolerant)",
+    "exact" to "Exact (SQLite)",
+)
+
+private data class EffectiveSearchQuery(
+    val text: String?,
+    val tags: List<String>,
+    val excludeTags: List<String>,
+    val hosts: Set<String>,
+    val excludeHosts: Set<String>,
+    val author: String?,
+    val subreddit: String?,
+    val kind: String?,
+    val sort: String,
+    val window: String,
+    val showDeleted: String,
+    val useQuick: Boolean,
+)
+
+private data class SearchExecutionResult(
+    val query: EffectiveSearchQuery,
+    val response: DawngasmSearchResponse,
+    val nextCursor: String?,
+    val buttons: FeedButtons,
+)
+
 @Extension("dawngasm")
 val dawngasm = extension {
     val enabledHostsSetting by settings.multiChoice(
@@ -35,19 +89,20 @@ val dawngasm = extension {
             ChoiceOption("audiochan", "Audiochan"),
         ),
         default = SUPPORTED_HOSTS.toSet(),
-        summary = "Filter results and playback links to selected hosts.",
+        summary = "Default hosts used for results and playback links.",
     )
     val defaultWindow by settings.choice(
         key = "default_window",
-        title = "Top Time Window",
+        title = "Default Top Window",
         options = listOf(
             ChoiceOption("all", "All Time"),
             ChoiceOption("year", "Past Year"),
             ChoiceOption("6m", "Past 6 Months"),
             ChoiceOption("month", "Past Month"),
+            ChoiceOption("7d", "Past Week"),
         ),
         default = "all",
-        summary = "Time window applied to the Top tab.",
+        summary = "Default time window applied to Top feeds.",
     )
     val pageSize by settings.slider(
         key = "page_size",
@@ -61,7 +116,7 @@ val dawngasm = extension {
         key = "prefer_quick_search",
         title = "Typo-Tolerant Search",
         default = true,
-        summary = "Use /quick for search queries (falls back to /search if unavailable).",
+        summary = "Default to /quick (typo-tolerant + live tag facets) and fall back to /search if unavailable.",
     )
 
     val json = Json { ignoreUnknownKeys = true }
@@ -76,9 +131,351 @@ val dawngasm = extension {
         },
     )
 
+    var cachedTopTags: List<DawngasmTagEntry> = emptyList()
+    var cachedSubreddits: List<DawngasmSubredditEntry> = emptyList()
+
     fun activeHosts(): Set<String> =
         enabledHostsSetting.value.filter { it in HOST_DISPLAY_NAMES }.toSet()
             .ifEmpty { SUPPORTED_HOSTS.toSet() }
+
+    suspend fun getTopTags(): List<DawngasmTagEntry> {
+        if (cachedTopTags.isEmpty()) {
+            cachedTopTags = runCatching { api.tags(limit = 20) }.getOrDefault(emptyList())
+        }
+        return cachedTopTags
+    }
+
+    suspend fun getTopSubreddits(): List<DawngasmSubredditEntry> {
+        if (cachedSubreddits.isEmpty()) {
+            cachedSubreddits = runCatching { api.subreddits(limit = 15) }.getOrDefault(emptyList())
+        }
+        return cachedSubreddits
+    }
+
+    fun buildButtons(
+        targetRef: FeedRef,
+        query: EffectiveSearchQuery,
+        tagFacets: Map<String, Int>,
+        topTags: List<DawngasmTagEntry>,
+        topSubreddits: List<DawngasmSubredditEntry>,
+        placeholder: String = "Text, [tag], -[exclude], r/sub, u/author",
+    ): FeedButtons {
+        val windowOptions = WINDOW_OPTIONS.map { (id, label) ->
+            FeedFilterOption(
+                id = id,
+                title = label,
+                selected = query.window == id,
+            )
+        }.let { defaults ->
+            if (defaults.none { it.selected } && query.window.isNotBlank()) {
+                defaults + FeedFilterOption(id = query.window, title = query.window, selected = true)
+            } else {
+                defaults
+            }
+        }
+
+        val hostOptions = SUPPORTED_HOSTS.map { host ->
+            FeedFilterOption(
+                id = host,
+                title = HOST_DISPLAY_NAMES[host] ?: host,
+                selected = host in query.hosts && host !in query.excludeHosts,
+                excluded = host in query.excludeHosts,
+            )
+        }
+
+        val tagOptionsMap = linkedMapOf<String, FeedFilterOption>()
+        // Selected / excluded tags always appear first so they can be toggled off easily.
+        query.tags.forEach { tag ->
+            tagOptionsMap[tag] = FeedFilterOption(
+                id = tag,
+                title = tag,
+                selected = true,
+                count = tagFacets[tag],
+            )
+        }
+        query.excludeTags.forEach { tag ->
+            tagOptionsMap[tag] = FeedFilterOption(
+                id = tag,
+                title = tag,
+                excluded = true,
+                count = tagFacets[tag],
+            )
+        }
+        // Prefer live facet counts from /quick when available, otherwise fallback to popular tags.
+        if (tagFacets.isNotEmpty()) {
+            tagFacets.entries
+                .sortedByDescending { it.value }
+                .take(24)
+                .forEach { (tag, count) ->
+                    tagOptionsMap.putIfAbsent(
+                        tag,
+                        FeedFilterOption(id = tag, title = tag, count = count),
+                    )
+                }
+        } else {
+            topTags.take(20).forEach { entry ->
+                tagOptionsMap.putIfAbsent(
+                    entry.tag,
+                    FeedFilterOption(id = entry.tag, title = entry.tag, count = entry.count.toInt()),
+                )
+            }
+        }
+
+        val subredditOptionsMap = linkedMapOf<String, FeedFilterOption>()
+        query.subreddit?.takeIf { it.isNotBlank() }?.let { activeSub ->
+            subredditOptionsMap[activeSub.lowercase()] = FeedFilterOption(
+                id = activeSub,
+                title = "r/$activeSub",
+                selected = true,
+            )
+        }
+        topSubreddits.take(15).forEach { sub ->
+            subredditOptionsMap.putIfAbsent(
+                sub.subreddit.lowercase(),
+                FeedFilterOption(
+                    id = sub.subreddit,
+                    title = "r/${sub.subreddit}",
+                    selected = query.subreddit.equals(sub.subreddit, ignoreCase = true),
+                    count = sub.count.toInt(),
+                ),
+            )
+        }
+
+        val activeKind = query.kind ?: "any"
+        val activeEngine = if (query.useQuick) "quick" else "exact"
+
+        val groups = buildList {
+            add(
+                FeedFilterGroup.Single(
+                    id = "window",
+                    title = "Time Window",
+                    options = windowOptions,
+                    required = true,
+                    inline = true,
+                ),
+            )
+            add(
+                FeedFilterGroup.Multi(
+                    id = "tags",
+                    title = "Tags (tap include · long-press exclude)",
+                    options = tagOptionsMap.values.toList(),
+                    supportsExclude = true,
+                    inline = true,
+                ),
+            )
+            add(
+                FeedFilterGroup.Multi(
+                    id = "hosts",
+                    title = "Audio Hosts",
+                    options = hostOptions,
+                    supportsExclude = true,
+                ),
+            )
+            add(
+                FeedFilterGroup.Single(
+                    id = "kind",
+                    title = "Tag Scope",
+                    options = KIND_OPTIONS.map { (id, label) ->
+                        FeedFilterOption(id = id, title = label, selected = activeKind == id)
+                    },
+                    required = true,
+                ),
+            )
+            if (subredditOptionsMap.isNotEmpty()) {
+                add(
+                    FeedFilterGroup.Single(
+                        id = "subreddit",
+                        title = "Subreddit",
+                        options = subredditOptionsMap.values.toList(),
+                    ),
+                )
+            }
+            add(
+                FeedFilterGroup.Single(
+                    id = "engine",
+                    title = "Search Engine",
+                    options = ENGINE_OPTIONS.map { (id, label) ->
+                        FeedFilterOption(id = id, title = label, selected = activeEngine == id)
+                    },
+                    required = true,
+                ),
+            )
+            add(
+                FeedFilterGroup.Toggle(
+                    id = "show_deleted",
+                    title = "Include Deleted Posts",
+                    selected = query.showDeleted == "1",
+                ),
+            )
+        }
+
+        return FeedButtons(
+            search = FeedSearch.Custom(placeholder = placeholder),
+            sort = FeedSort.Custom(
+                options = SORT_OPTIONS,
+                selectedId = query.sort,
+            ),
+            filter = FeedFilter.Custom(groups = groups),
+            customFeed = targetRef,
+        )
+    }
+
+    suspend fun executeSearch(
+        baseRef: FeedRef,
+        rawText: String?,
+        feedQuery: FeedQuery?,
+        baseSort: String? = null,
+        baseWindow: String? = null,
+        baseTags: List<String> = emptyList(),
+        baseSubreddit: String? = null,
+        baseAuthor: String? = null,
+        cursor: String? = null,
+        placeholder: String = "Text, [tag], -[exclude], r/sub, u/author",
+    ): SearchExecutionResult {
+        val searchInput = feedQuery?.search ?: rawText.orEmpty()
+        val parsed = parseSearchQuery(searchInput)
+
+        val defaultHosts = activeHosts()
+        val filterHosts = feedQuery?.filters("hosts")
+            ?.filter { it in HOST_DISPLAY_NAMES }
+            ?.toSet()
+            .orEmpty()
+        val filterExcludedHosts = feedQuery?.excludedFilters("hosts")
+            ?.filter { it in HOST_DISPLAY_NAMES }
+            ?.toSet()
+            .orEmpty()
+
+        val hosts = when {
+            filterHosts.isNotEmpty() -> filterHosts
+            parsed.hosts.isNotEmpty() -> parsed.hosts
+            else -> defaultHosts
+        }
+        val excludeHosts = (parsed.excludeHosts + filterExcludedHosts) - hosts
+
+        val tags = (baseTags + parsed.tags + feedQuery?.filters("tags").orEmpty())
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        val excludeTags = (parsed.excludeTags + feedQuery?.excludedFilters("tags").orEmpty())
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() && it !in tags }
+            .distinct()
+
+        val subreddit = feedQuery?.filter("subreddit")
+            ?: parsed.subreddit
+            ?: baseSubreddit
+
+        val author = parsed.author ?: baseAuthor
+
+        val kind = when (val k = feedQuery?.filter("kind") ?: parsed.kind) {
+            "title", "flair" -> k
+            else -> null
+        }
+
+        val window = parsed.window
+            ?: feedQuery?.filter("window")?.takeIf { it.isNotBlank() }
+            ?: baseWindow
+            ?: "all"
+
+        val showDeleted = when {
+            parsed.showDeleted != null -> parsed.showDeleted
+            feedQuery?.isToggled("show_deleted") == true -> "1"
+            else -> "0"
+        }
+
+        val engineChoice = feedQuery?.filter("engine")
+        val useQuick = when (engineChoice) {
+            "quick" -> true
+            "exact" -> false
+            else -> preferQuickSearch.value
+        }
+
+        val rawSort = feedQuery?.sortId
+            ?: parsed.sort
+            ?: baseSort
+            ?: if (!parsed.text.isNullOrBlank()) "relevance" else "top"
+        val sort = if (rawSort == "relevance" && parsed.text.isNullOrBlank()) "top" else rawSort
+
+        val effective = EffectiveSearchQuery(
+            text = parsed.text,
+            tags = tags,
+            excludeTags = excludeTags,
+            hosts = hosts,
+            excludeHosts = excludeHosts,
+            author = author,
+            subreddit = subreddit,
+            kind = kind,
+            sort = sort,
+            window = window,
+            showDeleted = showDeleted,
+            useQuick = useQuick,
+        )
+
+        val limit = pageSize.value
+        val pageNum = if (effective.useQuick) cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1 else 1
+
+        val response = if (effective.useQuick) {
+            api.quickSearch(
+                text = effective.text,
+                tags = effective.tags,
+                excludeTags = effective.excludeTags,
+                hosts = effective.hosts,
+                excludeHosts = effective.excludeHosts,
+                author = effective.author,
+                subreddit = effective.subreddit,
+                kind = effective.kind,
+                sort = effective.sort,
+                window = effective.window,
+                showDeleted = effective.showDeleted,
+                facets = true,
+                limit = limit,
+                page = pageNum,
+            )
+        } else {
+            api.search(
+                text = effective.text,
+                tags = effective.tags,
+                excludeTags = effective.excludeTags,
+                hosts = effective.hosts,
+                excludeHosts = effective.excludeHosts,
+                author = effective.author,
+                subreddit = effective.subreddit,
+                kind = effective.kind,
+                sort = effective.sort,
+                window = effective.window,
+                showDeleted = effective.showDeleted,
+                limit = limit,
+                after = cursor,
+            )
+        }
+
+        val nextCursor = if (!response.hasMore) {
+            null
+        } else if (response.engine == "meili") {
+            (pageNum + 1).toString()
+        } else {
+            response.nextCursor
+        }
+
+        val topTags = if (response.tagFacets.isEmpty()) getTopTags() else emptyList()
+        val topSubs = getTopSubreddits()
+
+        val buttons = buildButtons(
+            targetRef = baseRef.copy(query = null),
+            query = effective,
+            tagFacets = response.tagFacets,
+            topTags = topTags,
+            topSubreddits = topSubs,
+            placeholder = placeholder,
+        )
+
+        return SearchExecutionResult(
+            query = effective,
+            response = response,
+            nextCursor = nextCursor,
+            buttons = buttons,
+        )
+    }
 
     settings.category(
         key = "audiochan_section",
@@ -143,6 +540,8 @@ val dawngasm = extension {
         summary = "Remove cached resolved stream URLs.",
     ) {
         extractors.clearCache()
+        cachedTopTags = emptyList()
+        cachedSubreddits = emptyList()
         messages.show("Stream cache cleared")
     }
 
@@ -160,34 +559,49 @@ val dawngasm = extension {
             )
             page { tab, cursor ->
                 val hosts = activeHosts()
-                val limit = pageSize.value
                 when (tab?.id) {
                     "top" -> {
-                        val res = api.search(
-                            hosts = hosts,
-                            sort = "top",
-                            window = defaultWindow.value,
-                            limit = limit,
-                            after = cursor,
+                        val ref = FeedRef(
+                            id = "search",
+                            title = "Top Audios",
+                            extras = mapOf("sort" to "top", "window" to defaultWindow.value),
                         )
-                        res.rows.map { StandardFeedItem.Media(it.toTrack(hosts)) }
-                            .toFeedPage(nextCursor = if (res.hasMore) res.nextCursor else null)
+                        val result = executeSearch(
+                            baseRef = ref,
+                            rawText = null,
+                            feedQuery = null,
+                            baseSort = "top",
+                            baseWindow = defaultWindow.value,
+                            cursor = cursor,
+                        )
+                        result.response.rows
+                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                            .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
 
                     "new" -> {
-                        val res = api.search(
-                            hosts = hosts,
-                            sort = "new",
-                            limit = limit,
-                            after = cursor,
+                        val ref = FeedRef(
+                            id = "search",
+                            title = "New Audios",
+                            extras = mapOf("sort" to "new"),
                         )
-                        res.rows.map { StandardFeedItem.Media(it.toTrack(hosts)) }
-                            .toFeedPage(nextCursor = if (res.hasMore) res.nextCursor else null)
+                        val result = executeSearch(
+                            baseRef = ref,
+                            rawText = null,
+                            feedQuery = null,
+                            baseSort = "new",
+                            cursor = cursor,
+                        )
+                        result.response.rows
+                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                            .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
 
                     "browse" -> {
                         val subs = api.subreddits(limit = 40)
                         val tags = api.tags(limit = 50)
+                        cachedSubreddits = subs.take(15)
+                        cachedTopTags = tags.take(20)
                         val items = buildList {
                             if (subs.isNotEmpty()) {
                                 add(
@@ -245,7 +659,7 @@ val dawngasm = extension {
                             sort = "new",
                             limit = 15,
                         )
-                        val topTags = api.tags(limit = 20)
+                        val topTags = getTopTags()
                         val items = buildList {
                             if (trending.rows.isNotEmpty()) {
                                 add(
@@ -253,6 +667,11 @@ val dawngasm = extension {
                                         id = "trending-month",
                                         title = "Trending This Month",
                                         tracks = trending.rows.map { it.toTrack(hosts) },
+                                        more = FeedRef(
+                                            id = "search",
+                                            title = "Trending This Month",
+                                            extras = mapOf("sort" to "top", "window" to "month"),
+                                        ),
                                     ),
                                 )
                             }
@@ -262,6 +681,11 @@ val dawngasm = extension {
                                         id = "recent",
                                         title = "Recently Posted",
                                         tracks = recent.rows.map { it.toTrack(hosts) },
+                                        more = FeedRef(
+                                            id = "search",
+                                            title = "Recently Posted",
+                                            extras = mapOf("sort" to "new"),
+                                        ),
                                     ),
                                 )
                             }
@@ -294,43 +718,80 @@ val dawngasm = extension {
 
     feeds {
         feed { ref ->
-            tabs(
-                "top" to "Top",
-                "new" to "New",
-                "month" to "This Month",
-                "year" to "This Year",
-            )
-            page { tab, cursor ->
-                val hosts = activeHosts()
-                val sort = if (tab?.id == "new") "new" else "top"
-                val window = when (tab?.id) {
-                    "month" -> "month"
-                    "year" -> "year"
-                    else -> "all"
-                }
-                val res = when {
-                    ref.id.startsWith("subreddit:") -> api.search(
-                        subreddit = ref.id.removePrefix("subreddit:"),
-                        hosts = hosts,
-                        sort = sort,
-                        window = window,
-                        limit = pageSize.value,
-                        after = cursor,
+            val isDynamicQuery = ref.id == "search" || ref.id.startsWith("author:")
+            if (isDynamicQuery) {
+                page { _, cursor ->
+                    val baseSort = ref.extras["sort"]
+                    val baseWindow = ref.extras["window"] ?: defaultWindow.value
+                    val baseTags = ref.extras["tags"]
+                        ?.split(',')
+                        ?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() }
+                        .orEmpty()
+                    val baseSub = ref.extras["subreddit"]?.takeIf { it.isNotBlank() }
+                    val baseAuthor = if (ref.id.startsWith("author:")) {
+                        ref.id.removePrefix("author:")
+                    } else {
+                        ref.extras["author"]?.takeIf { it.isNotBlank() }
+                    }
+                    val result = executeSearch(
+                        baseRef = ref,
+                        rawText = ref.extras["rawQuery"],
+                        feedQuery = ref.query,
+                        baseSort = baseSort,
+                        baseWindow = baseWindow,
+                        baseTags = baseTags,
+                        baseSubreddit = baseSub,
+                        baseAuthor = baseAuthor,
+                        cursor = cursor,
                     )
-
-                    ref.id.startsWith("tag:") -> api.search(
-                        tags = listOf(ref.id.removePrefix("tag:")),
-                        hosts = hosts,
-                        sort = sort,
-                        window = window,
-                        limit = pageSize.value,
-                        after = cursor,
-                    )
-
-                    else -> throw EchoError.Custom("not_found", "Unknown feed: ${ref.id}").asException()
+                    result.response.rows
+                        .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                        .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                 }
-                res.rows.map { StandardFeedItem.Media(it.toTrack(hosts)) }
-                    .toFeedPage(nextCursor = if (res.hasMore) res.nextCursor else null)
+            } else {
+                tabs(
+                    "top" to "Top",
+                    "new" to "New",
+                    "month" to "This Month",
+                    "year" to "This Year",
+                )
+                page { tab, cursor ->
+                    val sort = if (tab?.id == "new") "new" else "top"
+                    val window = when (tab?.id) {
+                        "month" -> "month"
+                        "year" -> "year"
+                        else -> "all"
+                    }
+                    val result = when {
+                        ref.id.startsWith("subreddit:") -> executeSearch(
+                            baseRef = ref,
+                            rawText = null,
+                            feedQuery = ref.query,
+                            baseSort = sort,
+                            baseWindow = window,
+                            baseSubreddit = ref.id.removePrefix("subreddit:"),
+                            cursor = cursor,
+                            placeholder = "Filter r/${ref.id.removePrefix("subreddit:")}...",
+                        )
+
+                        ref.id.startsWith("tag:") -> executeSearch(
+                            baseRef = ref,
+                            rawText = null,
+                            feedQuery = ref.query,
+                            baseSort = sort,
+                            baseWindow = window,
+                            baseTags = listOf(ref.id.removePrefix("tag:")),
+                            cursor = cursor,
+                            placeholder = "Filter [${ref.id.removePrefix("tag:")}]...",
+                        )
+
+                        else -> throw EchoError.Custom("not_found", "Unknown feed: ${ref.id}").asException()
+                    }
+                    result.response.rows
+                        .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                        .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
+                }
             }
         }
     }
@@ -342,7 +803,9 @@ val dawngasm = extension {
                 if (trimmed.isEmpty()) {
                     emptyList()
                 } else {
-                    val items = api.suggest(trimmed)
+                    val parsed = parseSearchQuery(trimmed)
+                    val suggestQuery = parsed.text ?: trimmed
+                    val items = api.suggest(suggestQuery)
                     buildList {
                         add(QuickSearchItem.Query(trimmed))
                         items.forEach { add(QuickSearchItem.Media(it.toTrack())) }
@@ -360,19 +823,26 @@ val dawngasm = extension {
             )
             page { tab, cursor ->
                 val trimmed = query.trim()
-                val hosts = activeHosts()
-                val pageNum = cursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                val limit = pageSize.value
+                val parsed = parseSearchQuery(trimmed)
+                val searchRef = FeedRef(
+                    id = "search",
+                    title = if (trimmed.isNotEmpty()) "Search: $trimmed" else "Browse Audios",
+                    extras = buildMap {
+                        if (trimmed.isNotEmpty()) put("rawQuery", trimmed)
+                    },
+                )
 
                 when (tab?.id) {
                     "artists" -> {
-                        val authors = api.authors(prefix = trimmed.ifEmpty { null }, limit = 30)
+                        val prefix = parsed.author ?: parsed.text ?: trimmed
+                        val authors = api.authors(prefix = prefix.ifEmpty { null }, limit = 40)
                         authors.map { StandardFeedItem.Media(authorToArtist(it.author, it.count)) }
                             .toFeedPage()
                     }
 
                     "tags" -> {
-                        val tags = api.tags(prefix = trimmed.ifEmpty { null }, limit = 40)
+                        val prefix = parsed.text ?: trimmed
+                        val tags = api.tags(prefix = prefix.ifEmpty { null }, limit = 60)
                         if (tags.isEmpty()) {
                             emptyList<StandardFeedItem>().toFeedPage()
                         } else {
@@ -395,70 +865,77 @@ val dawngasm = extension {
                     }
 
                     "tracks" -> {
-                        val res = if (preferQuickSearch.value && trimmed.isNotEmpty()) {
-                            api.quickSearch(
-                                text = trimmed,
-                                hosts = hosts,
-                                limit = limit,
-                                page = pageNum,
-                            )
-                        } else {
-                            api.search(
-                                text = trimmed.ifEmpty { null },
-                                hosts = hosts,
-                                sort = if (trimmed.isNotEmpty()) "relevance" else "top",
-                                limit = limit,
-                                page = pageNum,
-                            )
-                        }
-                        val next = if (res.hasMore) (pageNum + 1).toString() else null
-                        res.rows.map { StandardFeedItem.Media(it.toTrack(hosts)) }
-                            .toFeedPage(nextCursor = next)
+                        val result = executeSearch(
+                            baseRef = searchRef,
+                            rawText = trimmed,
+                            feedQuery = null,
+                            cursor = cursor,
+                        )
+                        result.response.rows
+                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                            .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
 
                     else -> {
-                        val res = if (preferQuickSearch.value && trimmed.isNotEmpty()) {
-                            api.quickSearch(
-                                text = trimmed,
-                                hosts = hosts,
-                                limit = limit,
-                                page = pageNum,
-                            )
-                        } else {
-                            api.search(
-                                text = trimmed.ifEmpty { null },
-                                hosts = hosts,
-                                sort = if (trimmed.isNotEmpty()) "relevance" else "top",
-                                limit = limit,
-                                page = pageNum,
-                            )
-                        }
+                        val isFirstPage = cursor == null || cursor == "1"
+                        val result = executeSearch(
+                            baseRef = searchRef,
+                            rawText = trimmed,
+                            feedQuery = null,
+                            baseWindow = if (trimmed.isEmpty()) defaultWindow.value else null,
+                            cursor = cursor,
+                        )
                         val items = buildList {
-                            if (pageNum == 1 && trimmed.isNotEmpty()) {
-                                val matchingAuthors = runCatching {
-                                    api.authors(prefix = trimmed, limit = 5)
-                                }.getOrDefault(emptyList())
-                                if (matchingAuthors.isNotEmpty()) {
-                                    add(
-                                        StandardFeedItem.Section(
-                                            id = "search-authors",
-                                            title = "Authors",
-                                            items = matchingAuthors.map { authorToArtist(it.author, it.count) },
-                                        ),
-                                    )
+                            if (isFirstPage && trimmed.isNotEmpty()) {
+                                val authorPrefix = parsed.author ?: parsed.text
+                                if (!authorPrefix.isNullOrBlank()) {
+                                    val matchingAuthors = runCatching {
+                                        api.authors(prefix = authorPrefix, limit = 5)
+                                    }.getOrDefault(emptyList())
+                                    if (matchingAuthors.isNotEmpty()) {
+                                        add(
+                                            StandardFeedItem.Section(
+                                                id = "search-authors",
+                                                title = "Authors",
+                                                items = matchingAuthors.map { authorToArtist(it.author, it.count) },
+                                            ),
+                                        )
+                                    }
                                 }
-                                val matchingTags = runCatching {
-                                    api.tags(prefix = trimmed, limit = 8)
-                                }.getOrDefault(emptyList())
-                                if (matchingTags.isNotEmpty()) {
+                                val tagPrefix = parsed.text
+                                if (!tagPrefix.isNullOrBlank()) {
+                                    val matchingTags = runCatching {
+                                        api.tags(prefix = tagPrefix, limit = 12)
+                                    }.getOrDefault(emptyList())
+                                    if (matchingTags.isNotEmpty()) {
+                                        add(
+                                            StandardFeedItem.Categories(
+                                                id = "search-tags",
+                                                title = "Tags",
+                                                layout = StandardFeedItem.Layout.Grid,
+                                                categories = matchingTags.map { tag ->
+                                                    StandardFeedItem.Category(
+                                                        id = "search-all-tag:${tag.tag}",
+                                                        title = tag.tag,
+                                                        subtitle = "${tag.count} posts",
+                                                        feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
+                                                    )
+                                                },
+                                            ),
+                                        )
+                                    }
+                                }
+                            } else if (isFirstPage && trimmed.isEmpty()) {
+                                val topTags = getTopTags()
+                                if (topTags.isNotEmpty()) {
                                     add(
                                         StandardFeedItem.Categories(
-                                            id = "search-tags",
-                                            title = "Tags",
+                                            id = "search-browse-tags",
+                                            title = "Popular Tags",
                                             layout = StandardFeedItem.Layout.Grid,
-                                            categories = matchingTags.map { tag ->
+                                            categories = topTags.take(12).map { tag ->
                                                 StandardFeedItem.Category(
-                                                    id = "search-all-tag:${tag.tag}",
+                                                    id = "search-popular-tag:${tag.tag}",
                                                     title = tag.tag,
                                                     subtitle = "${tag.count} posts",
                                                     feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
@@ -468,10 +945,11 @@ val dawngasm = extension {
                                     )
                                 }
                             }
-                            res.rows.forEach { add(StandardFeedItem.Media(it.toTrack(hosts))) }
+                            result.response.rows.forEach {
+                                add(StandardFeedItem.Media(it.toTrack(result.query.hosts)))
+                            }
                         }
-                        val next = if (res.hasMore) (pageNum + 1).toString() else null
-                        items.toFeedPage(nextCursor = next)
+                        items.toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
                 }
             }
@@ -519,17 +997,25 @@ val dawngasm = extension {
         feed { artist ->
             tabs("top" to "Top", "new" to "Newest")
             page { tab, cursor ->
-                val hosts = activeHosts()
+                val authorName = artist.id.removePrefix("u/")
                 val sort = if (tab?.id == "new") "new" else "top"
-                val res = api.search(
-                    author = artist.id.removePrefix("u/"),
-                    hosts = hosts,
-                    sort = sort,
-                    limit = pageSize.value,
-                    after = cursor,
+                val ref = FeedRef(
+                    id = "author:$authorName",
+                    title = "u/$authorName",
+                    extras = mapOf("sort" to sort),
                 )
-                res.rows.map { StandardFeedItem.Media(it.toTrack(hosts)) }
-                    .toFeedPage(nextCursor = if (res.hasMore) res.nextCursor else null)
+                val result = executeSearch(
+                    baseRef = ref,
+                    rawText = null,
+                    feedQuery = null,
+                    baseSort = sort,
+                    baseAuthor = authorName,
+                    cursor = cursor,
+                    placeholder = "Filter u/$authorName...",
+                )
+                result.response.rows
+                    .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                    .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
             }
         }
     }

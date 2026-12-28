@@ -22,25 +22,35 @@ internal class DawngasmApi(
     suspend fun search(
         text: String? = null,
         tags: List<String> = emptyList(),
+        excludeTags: List<String> = emptyList(),
         hosts: Set<String> = SUPPORTED_HOSTS.toSet(),
+        excludeHosts: Set<String> = emptySet(),
         author: String? = null,
         subreddit: String? = null,
+        kind: String? = null,
         sort: String = "top",
         window: String = "all",
+        showDeleted: String = "0",
         limit: Int = 30,
         page: Int = 1,
         after: String? = null,
     ): DawngasmSearchResponse {
+        val effectiveSort = if (sort == "relevance" && text.isNullOrBlank()) "top" else sort
         val url = buildUrl(
             path = "/search",
             params = buildSearchParams(
                 text = text,
                 tags = tags,
+                excludeTags = excludeTags,
                 hosts = hosts,
+                excludeHosts = excludeHosts,
                 author = author,
                 subreddit = subreddit,
-                sort = sort,
+                kind = kind,
+                sort = effectiveSort,
                 window = window,
+                showDeleted = showDeleted,
+                facets = false,
                 limit = limit,
                 page = page,
                 after = after,
@@ -53,22 +63,37 @@ internal class DawngasmApi(
     suspend fun quickSearch(
         text: String? = null,
         tags: List<String> = emptyList(),
+        excludeTags: List<String> = emptyList(),
         hosts: Set<String> = SUPPORTED_HOSTS.toSet(),
+        excludeHosts: Set<String> = emptySet(),
         author: String? = null,
         subreddit: String? = null,
+        kind: String? = null,
         sort: String? = null,
         window: String = "all",
+        showDeleted: String = "0",
+        facets: Boolean = true,
         limit: Int = 30,
         page: Int = 1,
     ): DawngasmSearchResponse {
+        val effectiveSort = when {
+            sort == "relevance" && !text.isNullOrBlank() -> null // /quick defaults to relevance with text
+            sort == "relevance" && text.isNullOrBlank() -> "top"
+            else -> sort
+        }
         val params = buildSearchParams(
             text = text,
             tags = tags,
+            excludeTags = excludeTags,
             hosts = hosts,
+            excludeHosts = excludeHosts,
             author = author,
             subreddit = subreddit,
-            sort = sort,
+            kind = kind,
+            sort = effectiveSort,
             window = window,
+            showDeleted = showDeleted,
+            facets = facets,
             limit = limit,
             page = page,
             after = null,
@@ -83,11 +108,15 @@ internal class DawngasmApi(
             return search(
                 text = text,
                 tags = tags,
+                excludeTags = excludeTags,
                 hosts = hosts,
+                excludeHosts = excludeHosts,
                 author = author,
                 subreddit = subreddit,
+                kind = kind,
                 sort = sort ?: if (!text.isNullOrBlank()) "relevance" else "top",
                 window = window,
+                showDeleted = showDeleted,
                 limit = limit,
                 page = page,
             )
@@ -196,25 +225,40 @@ internal class DawngasmApi(
     private fun buildSearchParams(
         text: String?,
         tags: List<String>,
+        excludeTags: List<String>,
         hosts: Set<String>,
+        excludeHosts: Set<String>,
         author: String?,
         subreddit: String?,
+        kind: String?,
         sort: String?,
         window: String,
+        showDeleted: String,
+        facets: Boolean,
         limit: Int,
         page: Int,
         after: String?,
     ): Map<String, String> = buildMap {
         val activeHosts = hosts.filter { it in SUPPORTED_HOSTS }.ifEmpty { SUPPORTED_HOSTS }
         put("hosts", activeHosts.joinToString(","))
+        val cleanExcludeHosts = excludeHosts.filter { it in SUPPORTED_HOSTS }
+        if (cleanExcludeHosts.isNotEmpty()) {
+            put("excludeHosts", cleanExcludeHosts.joinToString(","))
+        }
         if (!text.isNullOrBlank()) put("text", text.trim())
         if (tags.isNotEmpty()) {
-            put("tags", tags.joinToString(",") { it.replace(",", "\\,") })
+            put("tags", tags.distinct().joinToString(",") { it.replace(",", "\\,") })
+        }
+        if (excludeTags.isNotEmpty()) {
+            put("excludeTags", excludeTags.distinct().joinToString(",") { it.replace(",", "\\,") })
         }
         if (!author.isNullOrBlank()) put("author", author.trim())
         if (!subreddit.isNullOrBlank()) put("subreddit", subreddit.trim())
+        if (kind == "title" || kind == "flair") put("kind", kind)
         if (!sort.isNullOrBlank()) put("sort", sort)
         if (window.isNotBlank() && window != "all") put("window", window)
+        if (showDeleted == "1" || showDeleted == "only") put("showDeleted", showDeleted)
+        if (facets) put("facets", "1")
         put("limit", limit.coerceIn(1, 1000).toString())
         if (!after.isNullOrBlank()) {
             put("after", after)
