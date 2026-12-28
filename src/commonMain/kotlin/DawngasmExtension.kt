@@ -207,17 +207,15 @@ val dawngasm = extension {
                 .sortedByDescending { it.value }
                 .take(24)
                 .forEach { (tag, count) ->
-                    tagOptionsMap.putIfAbsent(
-                        tag,
-                        FeedFilterOption(id = tag, title = tag, count = count),
-                    )
+                    tagOptionsMap.getOrPut(tag) {
+                        FeedFilterOption(id = tag, title = tag, count = count)
+                    }
                 }
         } else {
             topTags.take(20).forEach { entry ->
-                tagOptionsMap.putIfAbsent(
-                    entry.tag,
-                    FeedFilterOption(id = entry.tag, title = entry.tag, count = entry.count.toInt()),
-                )
+                tagOptionsMap.getOrPut(entry.tag) {
+                    FeedFilterOption(id = entry.tag, title = entry.tag, count = entry.count.toInt())
+                }
             }
         }
 
@@ -230,15 +228,14 @@ val dawngasm = extension {
             )
         }
         topSubreddits.take(15).forEach { sub ->
-            subredditOptionsMap.putIfAbsent(
-                sub.subreddit.lowercase(),
+            subredditOptionsMap.getOrPut(sub.subreddit.lowercase()) {
                 FeedFilterOption(
                     id = sub.subreddit,
                     title = "r/${sub.subreddit}",
                     selected = query.subreddit.equals(sub.subreddit, ignoreCase = true),
                     count = sub.count.toInt(),
-                ),
-            )
+                )
+            }
         }
 
         val activeKind = query.kind ?: "any"

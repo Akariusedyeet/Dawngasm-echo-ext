@@ -53,6 +53,7 @@ internal data class DawngasmSearchResponse(
     val nextCursor: String? = null,
     val page: Int = 1,
     val engine: String = "sqlite",
+    val tagFacets: Map<String, Int> = emptyMap(),
 )
 
 @Serializable
