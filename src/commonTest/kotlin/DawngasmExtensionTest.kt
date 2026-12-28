@@ -170,4 +170,24 @@ class DawngasmExtensionTest {
         assertNull(parsed.sort)
         assertTrue(parsed.hosts.isEmpty())
     }
+
+    @Test
+    fun splitRedditTitleAndFormatCountWork() {
+        val split = splitRedditTitle("[F4M] Big Sis Lets You In Her Tent [Fdom] [Comfort] [ASMR]")
+        assertEquals("Big Sis Lets You In Her Tent", split.displayTitle)
+        assertEquals("F4M", split.audience)
+        assertEquals(listOf("Fdom", "Comfort", "ASMR"), split.extractedTags)
+
+        val fallback = splitRedditTitle("[F4M] [Only Tags]")
+        assertEquals("[F4M] [Only Tags]", fallback.displayTitle)
+        assertEquals("F4M", fallback.audience)
+
+        assertEquals("420", formatCount(420L))
+        assertEquals("1.5k", formatCount(1_540L))
+        assertEquals("2k", formatCount(2_000L))
+        assertEquals("200.2k", formatCount(200_230L))
+        assertEquals("1.2M", formatCount(1_234_567L))
+
+        assertEquals("F4M • r/gonewildaudio • 24.9k", formatSubtitle("gonewildaudio", 24_904L, listOf("soundgasm"), "F4M"))
+    }
 }

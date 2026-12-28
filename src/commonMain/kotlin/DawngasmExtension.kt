@@ -39,10 +39,10 @@ private val SORT_OPTIONS = listOf(
 
 private val WINDOW_OPTIONS = listOf(
     "all" to "All Time",
-    "7d" to "Past Week",
-    "month" to "Past Month",
-    "6m" to "Past 6 Months",
-    "year" to "Past Year",
+    "7d" to "Week",
+    "month" to "Month",
+    "6m" to "6 Months",
+    "year" to "Year",
 )
 
 private val KIND_OPTIONS = listOf(
@@ -52,12 +52,15 @@ private val KIND_OPTIONS = listOf(
 )
 
 private val ENGINE_OPTIONS = listOf(
-    "quick" to "Quick (Typo-tolerant)",
     "exact" to "Exact (SQLite)",
+    "quick" to "Quick (Typo-tolerant)",
 )
+
+private val AUDIENCE_TAG_KEYS = AUDIENCE_TAGS.map { it.first }.toSet()
 
 private data class EffectiveSearchQuery(
     val text: String?,
+    val audience: String?,
     val tags: List<String>,
     val excludeTags: List<String>,
     val hosts: Set<String>,
@@ -80,6 +83,12 @@ private data class SearchExecutionResult(
 
 @Extension("dawngasm")
 val dawngasm = extension {
+    val cleanTitles by settings.switch(
+        key = "clean_titles",
+        title = "Clean Titles",
+        default = true,
+        summary = "Strip [tag] brackets from titles so they fit cleanly in cards and the mini-player.",
+    )
     val enabledHostsSetting by settings.multiChoice(
         key = "enabled_hosts",
         title = "Audio Hosts",
@@ -140,7 +149,7 @@ val dawngasm = extension {
 
     suspend fun getTopTags(): List<DawngasmTagEntry> {
         if (cachedTopTags.isEmpty()) {
-            cachedTopTags = runCatching { api.tags(limit = 30) }.getOrDefault(emptyList())
+            cachedTopTags = runCatching { api.tags(limit = 40) }.getOrDefault(emptyList())
         }
         return cachedTopTags
     }
@@ -152,13 +161,49 @@ val dawngasm = extension {
         return cachedSubreddits
     }
 
+    fun tagCategory(idPrefix: String, tag: DawngasmTagEntry): StandardFeedItem.Category =
+        StandardFeedItem.Category(
+            id = "$idPrefix:${tag.tag}",
+            title = tag.tag,
+            subtitle = "${formatCount(tag.count)} posts",
+            backgroundColor = tagCategoryColor(tag.tag),
+            feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
+        )
+
+    fun subredditCategory(idPrefix: String, sub: DawngasmSubredditEntry): StandardFeedItem.Category =
+        StandardFeedItem.Category(
+            id = "$idPrefix:${sub.subreddit}",
+            title = "r/${sub.subreddit}",
+            subtitle = "${formatCount(sub.count)} posts",
+            backgroundColor = subredditCategoryColor(sub.subreddit),
+            feed = FeedRef(id = "subreddit:${sub.subreddit}", title = "r/${sub.subreddit}"),
+        )
+
+    fun audienceCategories(idPrefix: String): List<StandardFeedItem.Category> =
+        AUDIENCE_TAGS.map { (tag, label) ->
+            StandardFeedItem.Category(
+                id = "$idPrefix:$tag",
+                title = label,
+                backgroundColor = audienceCategoryColor(tag),
+                feed = FeedRef(id = "tag:$tag", title = label),
+            )
+        }
+
     fun buildButtons(
         targetRef: FeedRef,
         query: EffectiveSearchQuery,
         topTags: List<DawngasmTagEntry>,
         topSubreddits: List<DawngasmSubredditEntry>,
-        placeholder: String = "Text, [tag], -[exclude], r/sub, u/author",
+        placeholder: String = "Search text, [tag], -[exclude], r/sub",
     ): FeedButtons {
+        val audienceOptions = AUDIENCE_TAGS.map { (id, label) ->
+            FeedFilterOption(
+                id = id,
+                title = label,
+                selected = query.audience == id,
+            )
+        }
+
         val windowOptions = WINDOW_OPTIONS.map { (id, label) ->
             FeedFilterOption(
                 id = id,
@@ -182,10 +227,10 @@ val dawngasm = extension {
             )
         }
 
-        val topTagCounts = topTags.associate { it.tag to it.count.toInt() }
+        val nonAudienceTopTags = topTags.filter { it.tag.lowercase() !in AUDIENCE_TAG_KEYS }
+        val topTagCounts = nonAudienceTopTags.associate { it.tag to it.count.toInt() }
         val tagOptionsMap = linkedMapOf<String, FeedFilterOption>()
-        // Selected / excluded tags always appear first so they can be toggled off easily.
-        query.tags.forEach { tag ->
+        query.tags.filter { it !in AUDIENCE_TAG_KEYS }.forEach { tag ->
             tagOptionsMap[tag] = FeedFilterOption(
                 id = tag,
                 title = tag,
@@ -201,7 +246,7 @@ val dawngasm = extension {
                 count = topTagCounts[tag],
             )
         }
-        topTags.take(30).forEach { entry ->
+        nonAudienceTopTags.take(24).forEach { entry ->
             tagOptionsMap.getOrPut(entry.tag) {
                 FeedFilterOption(id = entry.tag, title = entry.tag, count = entry.count.toInt())
             }
@@ -232,6 +277,14 @@ val dawngasm = extension {
         val groups = buildList {
             add(
                 FeedFilterGroup.Single(
+                    id = "audience",
+                    title = "Audience",
+                    options = audienceOptions,
+                    inline = true,
+                ),
+            )
+            add(
+                FeedFilterGroup.Single(
                     id = "window",
                     title = "Time Window",
                     options = windowOptions,
@@ -245,7 +298,6 @@ val dawngasm = extension {
                     title = "Tags",
                     options = tagOptionsMap.values.toList(),
                     supportsExclude = true,
-                    inline = true,
                 ),
             )
             add(
@@ -254,16 +306,6 @@ val dawngasm = extension {
                     title = "Audio Hosts",
                     options = hostOptions,
                     supportsExclude = true,
-                ),
-            )
-            add(
-                FeedFilterGroup.Single(
-                    id = "kind",
-                    title = "Tag Scope",
-                    options = KIND_OPTIONS.map { (id, label) ->
-                        FeedFilterOption(id = id, title = label, selected = activeKind == id)
-                    },
-                    required = true,
                 ),
             )
             if (subredditOptionsMap.isNotEmpty()) {
@@ -275,6 +317,16 @@ val dawngasm = extension {
                     ),
                 )
             }
+            add(
+                FeedFilterGroup.Single(
+                    id = "kind",
+                    title = "Tag Scope",
+                    options = KIND_OPTIONS.map { (id, label) ->
+                        FeedFilterOption(id = id, title = label, selected = activeKind == id)
+                    },
+                    required = true,
+                ),
+            )
             add(
                 FeedFilterGroup.Single(
                     id = "engine",
@@ -315,7 +367,7 @@ val dawngasm = extension {
         baseSubreddit: String? = null,
         baseAuthor: String? = null,
         cursor: String? = null,
-        placeholder: String = "Text, [tag], -[exclude], r/sub, u/author",
+        placeholder: String = "Search text, [tag], -[exclude], r/sub",
     ): SearchExecutionResult {
         val searchInput = feedQuery?.search ?: rawText.orEmpty()
         val parsed = parseSearchQuery(searchInput)
@@ -337,13 +389,15 @@ val dawngasm = extension {
         }
         val excludeHosts = (parsed.excludeHosts + filterExcludedHosts) - hosts
 
-        val tags = (baseTags + parsed.tags + feedQuery?.filters("tags").orEmpty())
+        val filterAudience = feedQuery?.filter("audience")?.lowercase()?.takeIf { it in AUDIENCE_TAG_KEYS }
+        val combinedTags = (baseTags + parsed.tags + feedQuery?.filters("tags").orEmpty() + listOfNotNull(filterAudience))
             .map { it.trim().lowercase() }
             .filter { it.isNotEmpty() }
             .distinct()
+        val activeAudience = filterAudience ?: combinedTags.firstOrNull { it in AUDIENCE_TAG_KEYS }
         val excludeTags = (parsed.excludeTags + feedQuery?.excludedFilters("tags").orEmpty())
             .map { it.trim().lowercase() }
-            .filter { it.isNotEmpty() && it !in tags }
+            .filter { it.isNotEmpty() && it !in combinedTags }
             .distinct()
 
         val subreddit = feedQuery?.filter("subreddit")
@@ -383,7 +437,8 @@ val dawngasm = extension {
 
         val effective = EffectiveSearchQuery(
             text = parsed.text,
-            tags = tags,
+            audience = activeAudience,
+            tags = combinedTags,
             excludeTags = excludeTags,
             hosts = hosts,
             excludeHosts = excludeHosts,
@@ -543,6 +598,7 @@ val dawngasm = extension {
             )
             page { tab, cursor ->
                 val hosts = activeHosts()
+                val shouldClean = cleanTitles.value
                 when (tab?.id) {
                     "top" -> {
                         val ref = FeedRef(
@@ -559,7 +615,7 @@ val dawngasm = extension {
                             cursor = cursor,
                         )
                         result.response.rows
-                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)) }
                             .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
 
@@ -577,7 +633,7 @@ val dawngasm = extension {
                             cursor = cursor,
                         )
                         result.response.rows
-                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)) }
                             .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
 
@@ -585,45 +641,34 @@ val dawngasm = extension {
                         val subs = api.subreddits(limit = 40)
                         val tags = api.tags(limit = 50)
                         cachedSubreddits = subs.take(15)
-                        cachedTopTags = tags.take(20)
+                        cachedTopTags = tags.take(40)
                         val items = buildList {
+                            add(
+                                StandardFeedItem.Categories(
+                                    id = "browse-audiences",
+                                    title = "Audience",
+                                    layout = StandardFeedItem.Layout.Grid,
+                                    categories = audienceCategories("browse-aud"),
+                                ),
+                            )
                             if (subs.isNotEmpty()) {
                                 add(
                                     StandardFeedItem.Categories(
                                         id = "browse-subreddits",
                                         title = "Subreddits",
                                         layout = StandardFeedItem.Layout.Grid,
-                                        categories = subs.map { sub ->
-                                            StandardFeedItem.Category(
-                                                id = "sub:${sub.subreddit}",
-                                                title = "r/${sub.subreddit}",
-                                                subtitle = "${sub.count} posts",
-                                                feed = FeedRef(
-                                                    id = "subreddit:${sub.subreddit}",
-                                                    title = "r/${sub.subreddit}",
-                                                ),
-                                            )
-                                        },
+                                        categories = subs.map { subredditCategory("sub", it) },
                                     ),
                                 )
                             }
                             if (tags.isNotEmpty()) {
+                                val nonAudience = tags.filter { it.tag.lowercase() !in AUDIENCE_TAG_KEYS }
                                 add(
                                     StandardFeedItem.Categories(
                                         id = "browse-tags",
                                         title = "Popular Tags",
                                         layout = StandardFeedItem.Layout.Grid,
-                                        categories = tags.map { tag ->
-                                            StandardFeedItem.Category(
-                                                id = "tag:${tag.tag}",
-                                                title = tag.tag,
-                                                subtitle = "${tag.count} posts",
-                                                feed = FeedRef(
-                                                    id = "tag:${tag.tag}",
-                                                    title = tag.tag,
-                                                ),
-                                            )
-                                        },
+                                        categories = nonAudience.map { tagCategory("tag", it) },
                                     ),
                                 )
                             }
@@ -643,14 +688,22 @@ val dawngasm = extension {
                             sort = "new",
                             limit = 15,
                         )
-                        val topTags = getTopTags()
+                        val topTags = getTopTags().filter { it.tag.lowercase() !in AUDIENCE_TAG_KEYS }
                         val items = buildList {
+                            add(
+                                StandardFeedItem.Categories(
+                                    id = "home-audiences",
+                                    title = "Browse by Audience",
+                                    layout = StandardFeedItem.Layout.Grid,
+                                    categories = audienceCategories("home-aud"),
+                                ),
+                            )
                             if (trending.rows.isNotEmpty()) {
                                 add(
                                     StandardFeedItem.TrackList(
                                         id = "trending-month",
                                         title = "Trending This Month",
-                                        tracks = trending.rows.map { it.toTrack(hosts) },
+                                        tracks = trending.rows.map { it.toTrack(hosts, shouldClean) },
                                         more = FeedRef(
                                             id = "search",
                                             title = "Trending This Month",
@@ -664,7 +717,7 @@ val dawngasm = extension {
                                     StandardFeedItem.TrackList(
                                         id = "recent",
                                         title = "Recently Posted",
-                                        tracks = recent.rows.map { it.toTrack(hosts) },
+                                        tracks = recent.rows.map { it.toTrack(hosts, shouldClean) },
                                         more = FeedRef(
                                             id = "search",
                                             title = "Recently Posted",
@@ -678,17 +731,8 @@ val dawngasm = extension {
                                     StandardFeedItem.Categories(
                                         id = "popular-tags",
                                         title = "Popular Tags",
-                                        categories = topTags.map { tag ->
-                                            StandardFeedItem.Category(
-                                                id = "home-tag:${tag.tag}",
-                                                title = tag.tag,
-                                                subtitle = "${tag.count} posts",
-                                                feed = FeedRef(
-                                                    id = "tag:${tag.tag}",
-                                                    title = tag.tag,
-                                                ),
-                                            )
-                                        },
+                                        layout = StandardFeedItem.Layout.Grid,
+                                        categories = topTags.take(16).map { tagCategory("home-tag", it) },
                                     ),
                                 )
                             }
@@ -702,6 +746,7 @@ val dawngasm = extension {
 
     feeds {
         feed { ref ->
+            val shouldClean = cleanTitles.value
             val isDynamicQuery = ref.id == "search" || ref.id.startsWith("author:")
             if (isDynamicQuery) {
                 page { _, cursor ->
@@ -730,7 +775,7 @@ val dawngasm = extension {
                         cursor = cursor,
                     )
                     result.response.rows
-                        .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                        .map { StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)) }
                         .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                 }
             } else {
@@ -773,7 +818,7 @@ val dawngasm = extension {
                         else -> throw EchoError.Custom("not_found", "Unknown feed: ${ref.id}").asException()
                     }
                     result.response.rows
-                        .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                        .map { StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)) }
                         .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                 }
             }
@@ -790,9 +835,10 @@ val dawngasm = extension {
                     val parsed = parseSearchQuery(trimmed)
                     val suggestQuery = parsed.text ?: trimmed
                     val items = api.suggest(suggestQuery)
+                    val shouldClean = cleanTitles.value
                     buildList {
                         add(QuickSearchItem.Query(trimmed))
-                        items.forEach { add(QuickSearchItem.Media(it.toTrack())) }
+                        items.forEach { add(QuickSearchItem.Media(it.toTrack(shouldClean))) }
                     }
                 }
             }
@@ -808,6 +854,7 @@ val dawngasm = extension {
             page { tab, cursor ->
                 val trimmed = query.trim()
                 val parsed = parseSearchQuery(trimmed)
+                val shouldClean = cleanTitles.value
                 val searchRef = FeedRef(
                     id = "search",
                     title = if (trimmed.isNotEmpty()) "Search: $trimmed" else "Browse Audios",
@@ -835,14 +882,7 @@ val dawngasm = extension {
                                     id = "search-tags-grid",
                                     title = "Tags",
                                     layout = StandardFeedItem.Layout.Grid,
-                                    categories = tags.map { tag ->
-                                        StandardFeedItem.Category(
-                                            id = "search-tag:${tag.tag}",
-                                            title = tag.tag,
-                                            subtitle = "${tag.count} posts",
-                                            feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
-                                        )
-                                    },
+                                    categories = tags.map { tagCategory("search-tag", it) },
                                 ),
                             ).toFeedPage()
                         }
@@ -856,7 +896,7 @@ val dawngasm = extension {
                             cursor = cursor,
                         )
                         result.response.rows
-                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                            .map { StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)) }
                             .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
                     }
 
@@ -897,40 +937,34 @@ val dawngasm = extension {
                                                 id = "search-tags",
                                                 title = "Tags",
                                                 layout = StandardFeedItem.Layout.Grid,
-                                                categories = matchingTags.map { tag ->
-                                                    StandardFeedItem.Category(
-                                                        id = "search-all-tag:${tag.tag}",
-                                                        title = tag.tag,
-                                                        subtitle = "${tag.count} posts",
-                                                        feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
-                                                    )
-                                                },
+                                                categories = matchingTags.map { tagCategory("search-all-tag", it) },
                                             ),
                                         )
                                     }
                                 }
                             } else if (isFirstPage && trimmed.isEmpty()) {
-                                val topTags = getTopTags()
+                                add(
+                                    StandardFeedItem.Categories(
+                                        id = "search-audiences",
+                                        title = "Audience",
+                                        layout = StandardFeedItem.Layout.Grid,
+                                        categories = audienceCategories("search-aud"),
+                                    ),
+                                )
+                                val topTags = getTopTags().filter { it.tag.lowercase() !in AUDIENCE_TAG_KEYS }
                                 if (topTags.isNotEmpty()) {
                                     add(
                                         StandardFeedItem.Categories(
                                             id = "search-browse-tags",
                                             title = "Popular Tags",
                                             layout = StandardFeedItem.Layout.Grid,
-                                            categories = topTags.take(12).map { tag ->
-                                                StandardFeedItem.Category(
-                                                    id = "search-popular-tag:${tag.tag}",
-                                                    title = tag.tag,
-                                                    subtitle = "${tag.count} posts",
-                                                    feed = FeedRef(id = "tag:${tag.tag}", title = tag.tag),
-                                                )
-                                            },
+                                            categories = topTags.take(12).map { tagCategory("search-popular-tag", it) },
                                         ),
                                     )
                                 }
                             }
                             result.response.rows.forEach {
-                                add(StandardFeedItem.Media(it.toTrack(result.query.hosts)))
+                                add(StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)))
                             }
                         }
                         items.toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
@@ -942,7 +976,7 @@ val dawngasm = extension {
 
     tracks {
         load { requested ->
-            api.post(requested.id).toTrack(activeHosts())
+            api.post(requested.id).toTrack(activeHosts(), cleanTitles.value)
         }
         stream { track, streamable ->
             val host = streamable.extras["host"] ?: track.extras["primary_host"]
@@ -958,6 +992,7 @@ val dawngasm = extension {
         feed { track ->
             page { _, _ ->
                 val similar = api.similar(track.id, limit = 20)
+                val shouldClean = cleanTitles.value
                 if (similar.isEmpty()) {
                     emptyList<StandardFeedItem>().toFeedPage()
                 } else {
@@ -965,7 +1000,7 @@ val dawngasm = extension {
                         StandardFeedItem.TrackList(
                             id = "similar:${track.id}",
                             title = "Similar Audios",
-                            tracks = similar.map { it.toTrack() },
+                            tracks = similar.map { it.toTrack(shouldClean) },
                         ),
                     ).toFeedPage()
                 }
@@ -983,6 +1018,7 @@ val dawngasm = extension {
             page { tab, cursor ->
                 val authorName = artist.id.removePrefix("u/")
                 val sort = if (tab?.id == "new") "new" else "top"
+                val shouldClean = cleanTitles.value
                 val ref = FeedRef(
                     id = "author:$authorName",
                     title = "u/$authorName",
@@ -998,7 +1034,7 @@ val dawngasm = extension {
                     placeholder = "Filter u/$authorName...",
                 )
                 result.response.rows
-                    .map { StandardFeedItem.Media(it.toTrack(result.query.hosts)) }
+                    .map { StandardFeedItem.Media(it.toTrack(result.query.hosts, shouldClean)) }
                     .toFeedPage(nextCursor = result.nextCursor, buttons = result.buttons)
             }
         }
@@ -1012,8 +1048,9 @@ val dawngasm = extension {
         }
         tracks { station, _ ->
             val seedId = station.extras["seed"] ?: station.id.removePrefix("similar:")
+            val shouldClean = cleanTitles.value
             api.similar(seedId, limit = 30)
-                .map { it.toTrack() }
+                .map { it.toTrack(shouldClean) }
                 .toFeedPage()
         }
     }

@@ -248,11 +248,119 @@ internal fun supportedAudioLinks(
     }
 }
 
-internal fun formatSubtitle(subreddit: String, score: Long, hosts: List<String>): String {
+internal fun formatCount(count: Long): String = when {
+    count >= 1_000_000L -> {
+        val tenths = (count / 100_000L)
+        "${tenths / 10}.${tenths % 10}M"
+    }
+    count >= 1_000L -> {
+        val tenths = (count / 100L)
+        if (tenths % 10 == 0L) "${tenths / 10}k" else "${tenths / 10}.${tenths % 10}k"
+    }
+    else -> count.toString()
+}
+
+internal val AUDIENCE_TAGS = listOf(
+    "f4m" to "F4M",
+    "m4f" to "M4F",
+    "f4f" to "F4F",
+    "m4m" to "M4M",
+    "f4a" to "F4A",
+    "m4a" to "M4A",
+    "a4a" to "A4A",
+    "a4f" to "A4F",
+    "a4m" to "A4M",
+)
+
+private val AUDIENCE_COLOR_MAP = mapOf(
+    "f4m" to "#7A4555",
+    "m4f" to "#3E5875",
+    "f4f" to "#7B4A6E",
+    "m4m" to "#3D6666",
+    "f4a" to "#6E5070",
+    "m4a" to "#466073",
+    "a4a" to "#57526E",
+    "a4f" to "#6D4F5E",
+    "a4m" to "#475F66",
+)
+
+private val MUTED_TAG_PALETTE = listOf(
+    "#4A4458",
+    "#3E515B",
+    "#5B4450",
+    "#44544F",
+    "#5E4D42",
+    "#4B4E62",
+    "#56465C",
+    "#3F5654",
+)
+
+internal fun audienceCategoryColor(tag: String): String =
+    AUDIENCE_COLOR_MAP[tag.lowercase()] ?: "#4E4759"
+
+internal fun subredditCategoryColor(subreddit: String): String {
+    val index = (subreddit.lowercase().hashCode() and Int.MAX_VALUE) % MUTED_TAG_PALETTE.size
+    return MUTED_TAG_PALETTE[index]
+}
+
+internal fun tagCategoryColor(tag: String): String {
+    val lower = tag.lowercase()
+    AUDIENCE_COLOR_MAP[lower]?.let { return it }
+    val index = (lower.hashCode() and Int.MAX_VALUE) % MUTED_TAG_PALETTE.size
+    return MUTED_TAG_PALETTE[index]
+}
+
+private val AUDIENCE_PATTERN = Regex(
+    """(?i)^([fmantb]{1,3}4[fmantb]{1,3})$""",
+)
+private val TITLE_BRACKET_REGEX = Regex("""\[([^\[\]]+)\]""")
+private val LEADING_TRAILING_PUNCT = Regex("""^[\s\-~:|•,./\\—–]+|[\s\-~:|•,./\\—–]+$""")
+private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
+
+internal data class SplitTitle(
+    val displayTitle: String,
+    val audience: String?,
+    val extractedTags: List<String>,
+)
+
+internal fun splitRedditTitle(rawTitle: String): SplitTitle {
+    val extracted = mutableListOf<String>()
+    var audience: String? = null
+    for (match in TITLE_BRACKET_REGEX.findAll(rawTitle)) {
+        val inner = match.groupValues[1].trim()
+        if (inner.isEmpty()) continue
+        if (audience == null && AUDIENCE_PATTERN.matches(inner)) {
+            audience = inner.uppercase()
+        } else {
+            extracted += inner
+        }
+    }
+
+    val stripped = TITLE_BRACKET_REGEX.replace(rawTitle, " ")
+        .replace(MULTI_SPACE_REGEX, " ")
+        .replace(LEADING_TRAILING_PUNCT, "")
+        .trim()
+
+    return SplitTitle(
+        displayTitle = stripped.ifBlank { rawTitle.trim() },
+        audience = audience,
+        extractedTags = extracted,
+    )
+}
+
+internal fun formatSubtitle(
+    subreddit: String,
+    score: Long,
+    hosts: List<String>,
+    audience: String? = null,
+): String {
     val parts = mutableListOf<String>()
+    if (!audience.isNullOrBlank()) parts += audience
     if (subreddit.isNotBlank()) parts += "r/$subreddit"
-    if (score > 0) parts += "▲ $score"
-    if (hosts.isNotEmpty()) parts += hosts.distinct().joinToString(" · ")
+    if (score > 0) parts += formatCount(score)
+    if (hosts.isNotEmpty() && parts.size < 3) {
+        parts += hosts.distinct().joinToString(" · ")
+    }
     return parts.joinToString(" • ")
 }
 
@@ -263,25 +371,31 @@ internal fun authorToArtist(author: String, count: Long? = null): Artist =
             append(author)
             if (count != null && count > 0) {
                 append(" • ")
-                append(count)
+                append(formatCount(count))
                 append(" posts")
             }
         }
         actions(ItemAction.Share)
     }
 
-internal fun DawngasmPostSummary.toTrack(enabledHosts: Set<String>): Track {
+internal fun DawngasmPostSummary.toTrack(
+    enabledHosts: Set<String>,
+    cleanTitles: Boolean = true,
+): Track {
     val supported = supportedAudioLinks(audio, enabledHosts)
-    return track(id = id, title = title) {
+    val split = splitRedditTitle(title)
+    val shownTitle = if (cleanTitles) split.displayTitle else title
+    return track(id = id, title = shownTitle) {
         type = Track.Type.Podcast
         isExplicit = true
         if (author.isNotBlank()) {
             artists = listOf(authorToArtist(author))
         }
-        subtitle = formatSubtitle(subreddit, score, supported.map { it.host })
+        subtitle = formatSubtitle(subreddit, score, supported.map { it.host }, split.audience)
         releaseDate = parsePartialDate(created)
         extra("subreddit", subreddit)
         extra("score", score.toString())
+        extra("raw_title", title)
         if (supported.isNotEmpty()) {
             extra("primary_host", supported.first().host)
             extra("primary_url", supported.first().url)
@@ -290,33 +404,46 @@ internal fun DawngasmPostSummary.toTrack(enabledHosts: Set<String>): Track {
     }
 }
 
-internal fun DawngasmSimilarPost.toTrack(): Track =
-    track(id = id, title = title) {
+internal fun DawngasmSimilarPost.toTrack(cleanTitles: Boolean = true): Track {
+    val split = splitRedditTitle(title)
+    val shownTitle = if (cleanTitles) split.displayTitle else title
+    return track(id = id, title = shownTitle) {
         type = Track.Type.Podcast
         isExplicit = true
         if (author.isNotBlank()) {
             artists = listOf(authorToArtist(author))
         }
-        subtitle = formatSubtitle(subreddit, score, emptyList())
+        subtitle = formatSubtitle(subreddit, score, emptyList(), split.audience)
         releaseDate = parsePartialDate(created)
         extra("subreddit", subreddit)
         extra("score", score.toString())
+        extra("raw_title", title)
         actions(ItemAction.Radio, ItemAction.Share)
     }
+}
 
-internal fun DawngasmSuggestion.toTrack(): Track =
-    track(id = id, title = title) {
+internal fun DawngasmSuggestion.toTrack(cleanTitles: Boolean = true): Track {
+    val split = splitRedditTitle(title)
+    val shownTitle = if (cleanTitles) split.displayTitle else title
+    return track(id = id, title = shownTitle) {
         type = Track.Type.Podcast
         isExplicit = true
-        if (subreddit.isNotBlank()) {
-            subtitle = "r/$subreddit"
-            extra("subreddit", subreddit)
-        }
+        subtitle = listOfNotNull(split.audience, subreddit.takeIf { it.isNotBlank() }?.let { "r/$it" })
+            .joinToString(" • ")
+            .ifBlank { null }
+        if (subreddit.isNotBlank()) extra("subreddit", subreddit)
+        extra("raw_title", title)
         actions(ItemAction.Radio, ItemAction.Share)
     }
+}
 
-internal fun DawngasmPostDetail.toTrack(enabledHosts: Set<String>): Track {
+internal fun DawngasmPostDetail.toTrack(
+    enabledHosts: Set<String>,
+    cleanTitles: Boolean = true,
+): Track {
     val supported = supportedAudioLinks(audio, enabledHosts)
+    val split = splitRedditTitle(title)
+    val shownTitle = if (cleanTitles) split.displayTitle else title
     val allTags = (tags.flair + tags.title).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
     val streamablesList = supported.mapIndexed { index, link ->
         val hostLabel = HOST_DISPLAY_NAMES[link.host.lowercase()] ?: link.host
@@ -342,28 +469,33 @@ internal fun DawngasmPostDetail.toTrack(enabledHosts: Set<String>): Track {
     }
 
     val descParts = mutableListOf<String>()
+    if (cleanTitles && split.displayTitle != title.trim()) {
+        descParts += title.trim()
+    }
     val metaLine = buildList {
+        if (split.audience != null) add(split.audience)
         if (subreddit.isNotBlank()) add("r/$subreddit")
         if (author.isNotBlank()) add("u/$author")
         if (!flair.isNullOrBlank()) add(flair)
-        if (score > 0) add("▲ $score")
+        if (score > 0) add("▲ ${formatCount(score)}")
     }.joinToString(" • ")
     if (metaLine.isNotEmpty()) descParts += metaLine
     if (!summary.isNullOrBlank()) descParts += summary.trim()
     if (!selftext.isNullOrBlank()) descParts += selftext.trim()
 
-    return track(id = id, title = title) {
+    return track(id = id, title = shownTitle) {
         type = Track.Type.Podcast
         isExplicit = true
         if (author.isNotBlank()) {
             artists = listOf(authorToArtist(author))
         }
-        subtitle = formatSubtitle(subreddit, score, supported.map { it.host })
+        subtitle = formatSubtitle(subreddit, score, supported.map { it.host }, split.audience)
         description = descParts.joinToString("\n\n").ifBlank { null }
         genres = allTags.take(20)
         releaseDate = parsePartialDate(created)
         extra("subreddit", subreddit)
         extra("score", score.toString())
+        extra("raw_title", title)
         extra("reddit_url", "https://www.reddit.com/comments/$id")
         if (streamablesList.isNotEmpty()) {
             streamables(streamablesList)
